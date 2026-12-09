@@ -25,6 +25,7 @@ pub struct RegexBuilder {
     parser_builder: ParserBuilder,
     exprset: ExprSet,
     json_quote_cache: HashMap<ExprRef, ExprRef>,
+    escape_mask: u16,
 }
 
 /// Options controlling how a regex is transformed to match inside a
@@ -33,7 +34,8 @@ pub struct RegexBuilder {
 pub struct JsonQuoteOptions {
     /// Which escapes to allow (after \).
     /// Represents a set of bytes. Allowed bytes:
-    /// n, r, b, t, f, \, ", u
+    /// n, r, b, t, f, \, ", u, /
+    /// ('/' enables the `\/` escape, valid JSON per RFC 8259 §7)
     /// Note that 'u' allows the \uXXXX form only for ASCII control
     /// characters, not general Unicode, in particular for characters
     /// \u0000-\u001F and \u007F (if they are allowed by the regex).
@@ -315,6 +317,7 @@ impl RegexBuilder {
             parser_builder: ParserBuilder::new(),
             exprset: ExprSet::new(256),
             json_quote_cache: HashMap::default(),
+            escape_mask: 0,
         }
     }
 
@@ -364,7 +367,7 @@ impl RegexBuilder {
         // byteset of all possible single-char quotes
         fn single_quote_byteset(include_nl: bool, options: &JsonQuoteOptions) -> Vec<u32> {
             let mut quoted_bs = byteset_256();
-            for c in b"\"\\bfrt" {
+            for c in b"bfrt" {
                 options.set_if_allowed(&mut quoted_bs, *c);
             }
             if include_nl {
@@ -392,6 +395,7 @@ impl RegexBuilder {
             include_nl: bool,
             options: &JsonQuoteOptions,
         ) -> ExprRef {
+
             let upref = exprset.mk_literal("u00");
             let backslash = exprset.mk_byte(b'\\');
             let single_quote = exprset.mk_byte_set(&single_quote_byteset(include_nl, options));
@@ -470,6 +474,13 @@ impl RegexBuilder {
                 }
                 byteset_clear(&mut bs_without_ctrl, b'"' as usize);
             }
+            // RFC 8259 §7 also allows `\/` as a spelling of `/`;
+            // admit it when the caller opted in via allowed_escapes.
+            if byteset_contains(&bs_without_ctrl, b'/' as usize) {
+                if options.is_allowed(b'/') {
+                    alts.push(exprset.mk_literal("\\/"));
+                }
+            }
             if byteset_contains(&bs_without_ctrl, 0x7F) {
                 if options.is_allowed(b'u') {
                     alts.push(exprset.mk_literal("\\u007F"));
@@ -482,16 +493,25 @@ impl RegexBuilder {
             exprset.mk_or(&mut alts)
         }
 
+        let mut escape_mask: u16 = 0;
         for c in options.allowed_escapes.as_bytes() {
             ensure!(
-                b"\"\\bfnrtu".contains(c),
+                b"\"\\bfnrtu/".contains(c),
                 "invalid escape character in allowed_escapes: {}",
                 *c as char
             );
+            escape_mask |= 1 << b"\"\\bfnrtu/".iter().position(|&x| x == *c).unwrap();
+        }
+        // The quote cache is keyed by expression only; a change in the allowed
+        // escape set invalidates every cached quote.
+        if self.escape_mask != escape_mask {
+            self.json_quote_cache.clear();
+            self.escape_mask = escape_mask;
         }
 
-        fn byte_needs_quote(b: u8) -> bool {
-            matches!(b, b'\\' | b'"' | 0x7F | 0..0x20)
+        let slash_allowed = options.is_allowed(b'/');
+        fn byte_needs_quote(b: u8, slash_allowed: bool) -> bool {
+            matches!(b, b'\\' | b'"' | 0x7F | 0..0x20) || (slash_allowed && b == b'/')
         }
 
         let r = self.exprset.map(
@@ -507,6 +527,7 @@ impl RegexBuilder {
                             || byteset_contains(bs, b'\\' as usize)
                             || byteset_contains(bs, b'"' as usize)
                             || byteset_contains(bs, 0x7F)
+                            || (slash_allowed && byteset_contains(bs, b'/' as usize))
                         {
                             let bs = bs.to_vec();
                             quote_byteset(exprset, bs, options)
@@ -516,7 +537,7 @@ impl RegexBuilder {
                         }
                     }
                     Expr::Byte(b) => {
-                        if byte_needs_quote(b) {
+                        if byte_needs_quote(b, slash_allowed) {
                             quote_byteset(exprset, byteset_from_range(b, b), options)
                         } else {
                             // no need to quote
@@ -524,13 +545,13 @@ impl RegexBuilder {
                         }
                     }
                     Expr::ByteConcat(_, bytes, args0) => {
-                        if bytes.iter().any(|b| byte_needs_quote(*b)) {
+                        if bytes.iter().any(|b| byte_needs_quote(*b, slash_allowed)) {
                             let mut acc = vec![];
                             let mut idx = 0;
                             let bytes = bytes.to_vec();
                             while idx < bytes.len() {
                                 let idx0 = idx;
-                                while idx < bytes.len() && !byte_needs_quote(bytes[idx]) {
+                                while idx < bytes.len() && !byte_needs_quote(bytes[idx], slash_allowed) {
                                     idx += 1;
                                 }
                                 let slice = &bytes[idx0..idx];
