@@ -33,7 +33,8 @@ pub struct RegexBuilder {
 pub struct JsonQuoteOptions {
     /// Which escapes to allow (after \).
     /// Represents a set of bytes. Allowed bytes:
-    /// n, r, b, t, f, \, ", u
+    /// n, r, b, t, f, \, ", u, /
+    /// ('/' enables the `\/` escape, valid JSON per RFC 8259 §7)
     /// Note that 'u' allows the \uXXXX form only for ASCII control
     /// characters, not general Unicode, in particular for characters
     /// \u0000-\u001F and \u007F (if they are allowed by the regex).
@@ -364,7 +365,7 @@ impl RegexBuilder {
         // byteset of all possible single-char quotes
         fn single_quote_byteset(include_nl: bool, options: &JsonQuoteOptions) -> Vec<u32> {
             let mut quoted_bs = byteset_256();
-            for c in b"\"\\bfrt" {
+            for c in b"\"\\bfrt/" {
                 options.set_if_allowed(&mut quoted_bs, *c);
             }
             if include_nl {
@@ -392,6 +393,7 @@ impl RegexBuilder {
             include_nl: bool,
             options: &JsonQuoteOptions,
         ) -> ExprRef {
+
             let upref = exprset.mk_literal("u00");
             let backslash = exprset.mk_byte(b'\\');
             let single_quote = exprset.mk_byte_set(&single_quote_byteset(include_nl, options));
@@ -470,6 +472,13 @@ impl RegexBuilder {
                 }
                 byteset_clear(&mut bs_without_ctrl, b'"' as usize);
             }
+            // RFC 8259 §7 also allows `\/` as a spelling of `/`;
+            // admit it when the caller opted in via allowed_escapes.
+            if byteset_contains(&bs_without_ctrl, b'/' as usize) {
+                if options.is_allowed(b'/') {
+                    alts.push(exprset.mk_literal("\\/"));
+                }
+            }
             if byteset_contains(&bs_without_ctrl, 0x7F) {
                 if options.is_allowed(b'u') {
                     alts.push(exprset.mk_literal("\\u007F"));
@@ -484,7 +493,7 @@ impl RegexBuilder {
 
         for c in options.allowed_escapes.as_bytes() {
             ensure!(
-                b"\"\\bfnrtu".contains(c),
+                b"\"\\bfnrtu/".contains(c),
                 "invalid escape character in allowed_escapes: {}",
                 *c as char
             );
@@ -502,6 +511,7 @@ impl RegexBuilder {
             |exprset, args, e| -> ExprRef {
                 match exprset.get(e) {
                     Expr::ByteSet(bs) => {
+                        
                         let has_bytes_below_0x20 = bs[0] != 0;
                         if has_bytes_below_0x20
                             || byteset_contains(bs, b'\\' as usize)
