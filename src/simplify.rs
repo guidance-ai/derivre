@@ -452,9 +452,12 @@ impl ExprSet {
                 fractional_part,
             })
         } else {
+            // Trailing zeros don't change the value, so they are always optional:
+            // a multiple of 0.25 may be written "0.5", "0.50" or "0.500".
             if scale == 0 && remainder == 0 {
-                // We're done
-                return ExprRef::EMPTY_STRING;
+                // We're done; only more zeros can follow
+                let zero = self.mk_byte(self.digits[0]);
+                return self.mk_repeat(zero, 0, u32::MAX);
             }
             let scale_multiplier = 10u32.pow(scale);
             let remainder_to_go = (divisor - remainder) % divisor;
@@ -464,13 +467,16 @@ impl ExprSet {
                     // of the digits
                     let forced_digits =
                         format!("{:0>width$}", remainder_to_go, width = scale as usize);
-                    // TODO: trim trailing zeros?
-                    let mapped = forced_digits
+                    // only the digits up to the last non-zero one are forced
+                    let significant = forced_digits.trim_end_matches('0');
+                    let mapped = significant
                         .as_bytes()
                         .iter()
                         .map(|b| self.digits[(b - b'0') as usize])
                         .collect::<Vec<_>>();
-                    self.mk_byte_literal(&mapped)
+                    let zero = self.mk_byte(self.digits[0]);
+                    let zeros = self.mk_repeat(zero, 0, u32::MAX);
+                    self.mk_byte_concat(&mapped, zeros)
                 } else {
                     self.mk(Expr::RemainderIs {
                         divisor,
