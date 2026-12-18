@@ -323,6 +323,62 @@ fn test_multiple_of_fractional() {
     }
 }
 
+#[test]
+fn test_multiple_of_fractional_trailing_zeros() {
+    for d in 1..=300 {
+        for scale in 1..=4 {
+            let mut r = RegexBuilder::new();
+            let id = r.mk(&RegexAst::MultipleOf(d, scale)).unwrap();
+            let mut rx = r.to_regex(id);
+            let scale_factor = 10u32.pow(scale);
+            for t in 0..(7 * d) {
+                let full = format!(
+                    "{}.{:0>width$}",
+                    t / scale_factor,
+                    t % scale_factor,
+                    width = scale as usize
+                );
+                // "0.5", "0.50" and "0.500" are one value, so they must agree
+                let mut shortest = full.trim_end_matches('0').to_string();
+                if shortest.ends_with('.') {
+                    shortest.push('0');
+                }
+                let longest = format!("{full}000");
+                for len in shortest.len()..=longest.len() {
+                    let s = &longest[..len];
+                    assert_eq!(rx.is_match(s), t % d == 0, "{s} for {d}e-{scale}");
+                }
+                // a non-zero digit past the divisor's precision is never a multiple
+                for extra in ["1", "01", "001"] {
+                    assert!(!rx.is_match(&format!("{full}{extra}")));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_multiple_of_fractional_forced_digits_and_trailing_dot() {
+    // 0.25: after "0.2" only "5" can follow, and after "0.5" the zeros are optional
+    let mut r = RegexBuilder::new();
+    let id = r.mk(&RegexAst::MultipleOf(25, 2)).unwrap();
+    let mut rx = r.to_regex(id);
+    assert!(rx.is_match("0.25"));
+    assert!(!rx.is_match("0.2"));
+    assert!(!rx.is_match("0.20"));
+    assert!(rx.is_match("0.5"));
+    assert!(rx.is_match("0.5000"));
+
+    // a trailing dot reads as the integer before it, for every divisor
+    for (d, scale) in [(25, 2), (5, 1), (25, 1), (10, 1)] {
+        let mut r = RegexBuilder::new();
+        let id = r.mk(&RegexAst::MultipleOf(d, scale)).unwrap();
+        let mut rx = r.to_regex(id);
+        let multiple = if d == 25 && scale == 1 { "5." } else { "1." };
+        assert!(rx.is_match(multiple), "{multiple} for {d}e-{scale}");
+    }
+}
+
 fn remainder_is_check(should_be_empty: bool, d: u32, s: u32, other_rx: &str) {
     let mut bld = RegexBuilder::new();
     let id = bld
