@@ -663,8 +663,18 @@ impl RelevanceCache {
                     .collect(),
             };
 
-            f.children
-                .sort_unstable_by_key(|&e| (exprs.get_weight(e), e.0));
+            // Even a low-weight derivative can take many steps to rule out.
+            // Visit a known nonempty child first if one is available.
+            if f.children.len() > 1 {
+                if let Some(i) = f.children.iter().position(|&e| {
+                    exprs.is_positive(e) || self.relevance_cache.get(&e) == Some(&true)
+                }) {
+                    f.children.swap(0, i);
+                } else {
+                    f.children
+                        .sort_unstable_by_key(|&e| (exprs.get_weight(e), e.0));
+                }
+            }
 
             debug!("  push: {}", exprs.expr_to_string(curr_node));
             for &c in &f.children {
