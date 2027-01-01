@@ -253,9 +253,11 @@ impl ExprSet {
                     // For a whole-pattern search, the trailing Unicode wildcard can
                     // absorb any extra characters. This need not hold for raw bytes.
                     let max = if for_search
-                        && todo.is_empty()
                         && r.max.is_some()
                         && matches!(r.sub.kind(), HirKind::Class(hir::Class::Unicode(_)))
+                        && todo.iter().rev().all(|parent| {
+                            matches!(parent.ast.kind(), HirKind::Capture(c) if c.name.as_deref() != Some("stop"))
+                        })
                     {
                         r.min
                     } else {

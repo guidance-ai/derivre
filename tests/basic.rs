@@ -499,6 +499,8 @@ fn test_search() {
     assert_search("colou?r", ".*colou?r.*");
     assert_search("[0-9]{2,4}", ".*[0-9]{2}.*");
     assert_search("[α-ω]{2,4}", ".*[α-ω]{2}.*");
+    assert_search("(([0-9]{2,4}))", ".*[0-9]{2}.*");
+    assert_search("(?P<stop>[0-9]{2,4})", ".*(?P<stop>[0-9]{2,4}).*");
     assert_search("^[0-9]{2,4}$", "[0-9]{2,4}");
     assert_search("x[0-9]{2,4}y", ".*x[0-9]{2,4}y.*");
     assert_search("^[^a-z]+$", "[^a-z]+");
@@ -514,9 +516,11 @@ fn test_search() {
 fn test_bounded_class_search_fuel() {
     let mut b = RegexBuilder::new();
     let digits = RegexAst::Regex("[0-9]{2,}".into());
-    let search = RegexAst::SearchRegex("[0-9]{2,255}".into());
-    let e = b.mk_contained_in_ast(&digits, &search).unwrap();
-    assert!(b.to_regex_limited(e, 100_000).unwrap().always_empty());
+    for pattern in ["[0-9]{2,255}", "([0-9]{2,255})"] {
+        let search = RegexAst::SearchRegex(pattern.into());
+        let e = b.mk_contained_in_ast(&digits, &search).unwrap();
+        assert!(b.to_regex_limited(e, 100_000).unwrap().always_empty());
+    }
 }
 
 /// Regression test for guidance-ai/llguidance#326:
