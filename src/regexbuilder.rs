@@ -25,6 +25,8 @@ pub struct RegexBuilder {
     parser_builder: ParserBuilder,
     exprset: ExprSet,
     json_quote_cache: HashMap<ExprRef, ExprRef>,
+    escape_mask: u16,
+    json_allow_literal_del: bool,
 }
 
 /// Options controlling how a regex is transformed to match inside a
@@ -315,6 +317,8 @@ impl RegexBuilder {
             parser_builder: ParserBuilder::new(),
             exprset: ExprSet::new(256),
             json_quote_cache: HashMap::default(),
+            escape_mask: 0,
+            json_allow_literal_del: false,
         }
     }
 
@@ -344,6 +348,14 @@ impl RegexBuilder {
 
     pub fn reserve(&mut self, size: usize) {
         self.exprset.reserve(size);
+    }
+
+    /// Allow a literal DEL (U+007F) in JSON strings, as permitted by RFC 8259 §7.
+    /// By default, DEL must be escaped. The `\u007F` escape still requires `u`
+    /// in [`JsonQuoteOptions::allowed_escapes`].
+    pub fn json_allow_literal_del(&mut self, allow: bool) -> &mut Self {
+        self.json_allow_literal_del = allow;
+        self
     }
 
     pub fn json_quote(&mut self, e: ExprRef, options: &JsonQuoteOptions) -> Result<ExprRef> {
@@ -416,11 +428,7 @@ impl RegexBuilder {
             exprset.mk_concat(backslash, u_or_single)
         }
 
-        fn quote_byteset(
-            exprset: &mut ExprSet,
-            bs: Vec<u32>,
-            options: &JsonQuoteOptions,
-        ) -> ExprRef {
+        let quote_byteset = |exprset: &mut ExprSet, bs: Vec<u32>| {
             let upref = exprset.mk_literal("u00");
             let backslash = exprset.mk_byte(b'\\');
 
@@ -475,19 +483,27 @@ impl RegexBuilder {
                     alts.push(exprset.mk_literal("\\u007F"));
                     alts.push(exprset.mk_literal("\\u007f"));
                 }
-                byteset_clear(&mut bs_without_ctrl, 0x7F);
+                if !self.json_allow_literal_del {
+                    byteset_clear(&mut bs_without_ctrl, 0x7F);
+                }
             }
             let bs_without_ctrl = exprset.mk_byte_set(&bs_without_ctrl);
             alts.push(bs_without_ctrl);
             exprset.mk_or(&mut alts)
-        }
+        };
 
-        for c in options.allowed_escapes.as_bytes() {
-            ensure!(
-                b"\"\\bfnrtu".contains(c),
-                "invalid escape character in allowed_escapes: {}",
-                *c as char
-            );
+        // Cached quotes depend on both the escape set and the literal DEL policy.
+        const ESCAPES: &[u8] = b"\"\\bfnrtu";
+        let mut escape_mask = u16::from(self.json_allow_literal_del) << ESCAPES.len();
+        for c in options.allowed_escapes.bytes() {
+            let Some(bit) = ESCAPES.iter().position(|&b| b == c) else {
+                anyhow::bail!("invalid escape character in allowed_escapes: {}", c as char);
+            };
+            escape_mask |= 1 << bit;
+        }
+        if self.escape_mask != escape_mask {
+            self.json_quote_cache.clear();
+            self.escape_mask = escape_mask;
         }
 
         fn byte_needs_quote(b: u8) -> bool {
@@ -509,7 +525,7 @@ impl RegexBuilder {
                             || byteset_contains(bs, 0x7F)
                         {
                             let bs = bs.to_vec();
-                            quote_byteset(exprset, bs, options)
+                            quote_byteset(exprset, bs)
                         } else {
                             // no need to quote
                             e
@@ -517,7 +533,7 @@ impl RegexBuilder {
                     }
                     Expr::Byte(b) => {
                         if byte_needs_quote(b) {
-                            quote_byteset(exprset, byteset_from_range(b, b), options)
+                            quote_byteset(exprset, byteset_from_range(b, b))
                         } else {
                             // no need to quote
                             e
@@ -539,8 +555,7 @@ impl RegexBuilder {
                                 }
                                 if idx < bytes.len() {
                                     let b = bytes[idx];
-                                    let q =
-                                        quote_byteset(exprset, byteset_from_range(b, b), options);
+                                    let q = quote_byteset(exprset, byteset_from_range(b, b));
                                     ConcatElement::Expr(q).push_owned_to(&mut acc);
                                     idx += 1;
                                 }

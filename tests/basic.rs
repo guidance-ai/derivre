@@ -382,6 +382,27 @@ fn test_json_quote() {
 }
 
 #[test]
+fn test_json_quote_literal_del() {
+    let mut b = RegexBuilder::new();
+    let e = b.mk_regex(r"[\x1F\x7F]").unwrap();
+    let with_u = &JsonQuoteOptions::with_unicode_raw();
+    let no_u = &JsonQuoteOptions::no_unicode_raw();
+    // Reuse the same expression as each option changes in both directions.
+    for allow in [false, true, false] {
+        b.json_allow_literal_del(allow);
+        for options in [with_u, no_u, with_u] {
+            let quoted = b.json_quote(e, options).unwrap();
+            let mut rx = b.to_regex(quoted);
+            check_is_match(&mut rx, "\x7F", allow);
+            for s in ["\\u007F", "\\u007f", "\\u001F"] {
+                check_is_match(&mut rx, s, options.is_allowed(b'u'));
+            }
+            no_match_many(&mut rx, &["\x1F", "a"]);
+        }
+    }
+}
+
+#[test]
 fn test_json_qbig() {
     let mut b = RegexBuilder::new();
     let options = JsonQuoteOptions::with_unicode_raw();
