@@ -250,8 +250,18 @@ impl ExprSet {
                 }
                 HirKind::Repetition(r) => {
                     assert!(node.args.len() == 1);
-                    // ignoring greedy flag
-                    self.mk_repeat(node.args[0], r.min, r.max.unwrap_or(u32::MAX))
+                    // For a whole-pattern search, the trailing Unicode wildcard can
+                    // absorb any extra characters. This need not hold for raw bytes.
+                    let max = if for_search
+                        && todo.is_empty()
+                        && r.max.is_some()
+                        && matches!(r.sub.kind(), HirKind::Class(hir::Class::Unicode(_)))
+                    {
+                        r.min
+                    } else {
+                        r.max.unwrap_or(u32::MAX)
+                    };
+                    self.mk_repeat(node.args[0], r.min, max)
                 }
                 HirKind::Capture(c) => {
                     assert!(node.args.len() == 1);
