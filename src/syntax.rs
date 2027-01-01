@@ -19,6 +19,7 @@ struct StackEntry<'a> {
     result_vec_offset: usize,
     at_start: bool,
     at_end: bool,
+    whole_search: bool,
     start_anchored: bool,
     end_anchored: bool,
 }
@@ -162,6 +163,7 @@ impl ExprSet {
             result_vec_offset: 0,
             at_start: true,
             at_end: true,
+            whole_search: for_search,
             start_anchored: false,
             end_anchored: false,
         }];
@@ -182,6 +184,8 @@ impl ExprSet {
                 );
                 let at_start = (derives_start || is_concat) && node.at_start;
                 let at_end = (derives_start || is_concat) && node.at_end;
+                let whole_search = node.whole_search
+                    && matches!(node.ast.kind(), HirKind::Capture(c) if c.name.as_deref() != Some("stop"));
                 let start_anchored = node.start_anchored;
                 let end_anchored = node.end_anchored;
                 let first_non_start = subs
@@ -198,6 +202,7 @@ impl ExprSet {
                         anchored: Vec::new(),
                         result_stack_idx,
                         result_vec_offset: idx,
+                        whole_search,
                         at_start: (!is_concat
                             || first_non_start.map_or(true, |first| idx <= first))
                             && at_start,
@@ -250,8 +255,17 @@ impl ExprSet {
                 }
                 HirKind::Repetition(r) => {
                     assert!(node.args.len() == 1);
-                    // ignoring greedy flag
-                    self.mk_repeat(node.args[0], r.min, r.max.unwrap_or(u32::MAX))
+                    // For a whole-pattern search, the trailing Unicode wildcard can
+                    // absorb any extra characters. This need not hold for raw bytes.
+                    let max = if node.whole_search
+                        && r.max.is_some()
+                        && matches!(r.sub.kind(), HirKind::Class(hir::Class::Unicode(_)))
+                    {
+                        r.min
+                    } else {
+                        r.max.unwrap_or(u32::MAX)
+                    };
+                    self.mk_repeat(node.args[0], r.min, max)
                 }
                 HirKind::Capture(c) => {
                     assert!(node.args.len() == 1);
