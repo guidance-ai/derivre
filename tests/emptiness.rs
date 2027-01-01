@@ -135,6 +135,9 @@ fn check_not_contains_prefixes(small: &str, big: &str) {
 
 #[test]
 fn test_relevance() {
+    // Both alternatives starting with b match "bx". The a branches are disjoint.
+    check_non_empty_limited("a[0-9]{256}X|b.+", "a[0-9]{256}Y|b.+", false, 1000);
+
     check_non_empty(r"[a-z]*X", r"[a-b]*X");
     check_empty(r"[a-z]*X", r"[a-z]*Y");
     check_empty(r"[a-z]+X", r"[a-z]+Y");
